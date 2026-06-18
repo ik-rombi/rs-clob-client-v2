@@ -3,7 +3,6 @@ use std::marker::PhantomData;
 use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-#[cfg(feature = "heartbeats")]
 use std::time::Duration;
 
 use alloy::dyn_abi::Eip712Domain;
@@ -421,6 +420,16 @@ pub struct Config {
     /// Default builder code inherited by orders built via [`Client::limit_order`] or
     /// [`Client::market_order`] when not set on the order itself.
     builder_code: Option<B256>,
+    /// Force HTTP/1.1 instead of the negotiated HTTP/2 (per-request connection
+    /// isolation; poochon transport experiment for submit-latency HOL).
+    #[builder(default)]
+    http1_only: bool,
+    /// Max idle connections kept per host in the reqwest pool.
+    pool_max_idle_per_host: Option<usize>,
+    /// Per-connection connect timeout.
+    connect_timeout: Option<Duration>,
+    /// Whole-request timeout.
+    request_timeout: Option<Duration>,
     #[cfg(feature = "heartbeats")]
     #[builder(default = Duration::from_secs(5))]
     /// How often the [`Client`] will automatically submit heartbeats. The default is five (5) seconds.
@@ -433,6 +442,10 @@ impl Default for Config {
             use_server_time: false,
             geoblock_host: None,
             builder_code: None,
+            http1_only: false,
+            pool_max_idle_per_host: None,
+            connect_timeout: None,
+            request_timeout: None,
             #[cfg(feature = "heartbeats")]
             heartbeat_interval: Duration::from_secs(5),
         }
@@ -1471,7 +1484,20 @@ impl Client<Unauthenticated> {
         headers.insert("Connection", HeaderValue::from_static("keep-alive"));
         headers.insert("Content-Type", HeaderValue::from_static("application/json"));
 
-        let client = ReqwestClient::builder().default_headers(headers).build()?;
+        let mut client_builder = ReqwestClient::builder().default_headers(headers);
+        if config.http1_only {
+            client_builder = client_builder.http1_only();
+        }
+        if let Some(max_idle) = config.pool_max_idle_per_host {
+            client_builder = client_builder.pool_max_idle_per_host(max_idle);
+        }
+        if let Some(timeout) = config.connect_timeout {
+            client_builder = client_builder.connect_timeout(timeout);
+        }
+        if let Some(timeout) = config.request_timeout {
+            client_builder = client_builder.timeout(timeout);
+        }
+        let client = client_builder.build()?;
 
         let geoblock_host = Url::parse(
             config
